@@ -91,6 +91,7 @@ export default function Settings() {
   const [captionStyle, setCaptionStyle] = useState(settings?.default_caption_style || "hormozi");
   const [layout, setLayout] = useState(settings?.default_layout || "center_crop");
   const [maxClips, setMaxClips] = useState(settings?.max_clips ?? 0);
+  const [autoTrack, setAutoTrack] = useState(true);
   const [cookies, setCookies] = useState("");
   const [cookieBytes, setCookieBytes] = useState(0);
   const fileRef = useRef(null);
@@ -105,6 +106,7 @@ export default function Settings() {
     setCaptionStyle(settings.default_caption_style);
     setLayout(settings.default_layout);
     setMaxClips(settings.max_clips ?? 0);
+    setAutoTrack(settings.auto_subject_tracking ?? true);
   }, [settings]);
 
   const goto = (id) => {
@@ -321,6 +323,38 @@ export default function Settings() {
                   </button>
                 );
               })}
+            </div>
+
+            <div className="flex flex-col gap-space-xs">
+              <label className="font-label-sm text-label-sm font-medium text-on-surface-variant uppercase">
+                Automatic Subject Tracking
+              </label>
+              <div className="flex items-center justify-between px-space-md py-1.5 rounded-lg bg-surface-container-lowest shadow-sm h-[38px]">
+                <div className="flex items-center gap-space-xs">
+                  <span className="material-symbols-outlined text-primary-container text-[18px]">center_focus_strong</span>
+                  <span className="font-body-sm text-body-sm font-medium text-on-surface">Track subjects on every new clip</span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    className="sr-only peer"
+                    type="checkbox"
+                    aria-label="Automatic subject tracking"
+                    checked={autoTrack}
+                    onChange={(e) => {
+                      setAutoTrack(e.target.checked);
+                      saveSettings({ auto_subject_tracking: e.target.checked });
+                    }}
+                  />
+                  <div
+                    className={`w-9 h-5 rounded-full peer-transition-colors after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-surface-container-lowest after:rounded-full after:h-4 after:w-4 after:transition-all ${
+                      autoTrack ? "bg-primary-container after:translate-x-full" : "bg-surface-container-highest"
+                    }`}
+                  />
+                </label>
+              </div>
+              <p className="font-body-sm text-[11px] text-on-surface-variant">
+                Gemini/Groq vision locates the subject in sampled frames when keys are configured; otherwise the on-device tracker runs. Free either way.
+              </p>
             </div>
 
             {provider === "hybrid" && (

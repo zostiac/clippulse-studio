@@ -234,6 +234,12 @@ function SplitCropWidget({ videoRef, videoAR, values, onDraft, onCommit, faceLoc
   );
 }
 
+const ENGINE_LABELS = {
+  gemini_vision: "Gemini Vision",
+  groq_vision: "Groq Vision",
+  local_opencv: "On-Device",
+};
+
 const RESOLUTIONS = [
   { label: "1080x1920 • Full HD (60fps HQ)", value: "1080x1920" },
   { label: "720x1280 • Optimized Social", value: "720x1280" },
@@ -1190,9 +1196,18 @@ export default function Editor() {
                   </div>
                 </div>
                 <p className="text-on-surface-variant font-body-sm text-[11px]">
-                  {clip.style.reframe_mode === "face_follow"
-                    ? "On-device tracking (OpenCV — no cloud AI): follows faces and motion. Preview and export share the same keyframes."
-                    : "Drag to reframe the 9:16 crop across the source."}
+                  {clip.style.reframe_mode === "face_follow" ? (
+                    <>
+                      {clip.style.reframe_engine ? (
+                        <span className="mr-1 px-1.5 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant font-label-sm text-[9px] font-semibold uppercase tracking-wider">
+                          {ENGINE_LABELS[clip.style.reframe_engine] || clip.style.reframe_engine}
+                        </span>
+                      ) : null}
+                      AI vision (Gemini/Groq) with on-device fallback — preview and export share the same keyframes.
+                    </>
+                  ) : (
+                    "Drag to reframe the 9:16 crop across the source."
+                  )}
                 </p>
                 <div className="flex flex-col gap-1 pt-1">
                   <div className="flex justify-between font-label-sm text-label-sm text-on-surface-variant">
