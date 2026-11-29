@@ -126,6 +126,7 @@ export default function Editor() {
   const trimTimer = useRef(null);
   const isXl = useMediaQuery("(min-width: 1280px)");
   const [faceTracking, setFaceTracking] = useState(false);
+  const isTallStage = useMediaQuery("(min-height: 950px)");
 
   // Sync playhead when the selected clip changes
   useEffect(() => {
@@ -296,7 +297,7 @@ export default function Editor() {
       {/* Breadcrumb sub-header */}
       <div className="px-margin py-3 bg-surface-container-lowest flex items-center justify-between shadow-[0_1px_4px_rgba(15,23,42,0.03)] z-20">
         <div className="flex items-center gap-space-md min-w-0">
-          <div className="flex items-center gap-2 text-on-surface-variant font-label-md text-label-md">
+          <div className="flex items-center gap-2 min-w-0 text-on-surface-variant font-label-md text-label-md">
             <button type="button" onClick={() => navigate(routeTo("projects"))} className="hover:text-primary transition-colors flex items-center gap-1">
               <span className="material-symbols-outlined text-[16px]">folder</span>
               <span>Projects</span>
@@ -420,7 +421,7 @@ export default function Editor() {
                       <span className="material-symbols-outlined text-[12px]">play_arrow</span> ACTIVE CUT
                     </span>
                   )}
-                  <div className={`flex items-center justify-between ${active ? "pt-1" : ""}`}>
+                  <div className={`flex items-center justify-between ${active ? "pt-3.5" : ""}`}>
                     <div className="flex items-center gap-1.5">
                       <span className={`font-label-sm text-label-sm font-semibold ${active ? "font-bold text-primary-container" : "text-primary"}`}>
                         #{i + 1}
@@ -543,9 +544,10 @@ export default function Editor() {
             </div>
           </div>
 
+          <div className={`flex-1 min-h-0 flex ${isTallStage ? "flex-col gap-space-md" : "flex-row items-stretch gap-space-sm"}`}>
           {/* Phone monitor */}
-          <div className="relative flex justify-center items-center flex-1 min-h-[120px] py-1">
-            <div className="absolute inset-0 m-auto h-full max-h-[550px] aspect-[310/550] bg-inverse-surface rounded-[38px] p-2.5 shadow-2xl flex flex-col justify-between overflow-hidden ring-4 ring-surface-container-highest">
+          <div className="relative overflow-hidden flex justify-center items-center flex-1 min-h-0 py-1 [container-type:size]">
+            <div className="absolute inset-0 m-auto h-[min(100cqh,550px,calc(100cqw*550/310))] aspect-[310/550] bg-inverse-surface rounded-[38px] p-2.5 shadow-2xl flex flex-col justify-between overflow-hidden ring-4 ring-surface-container-highest">
               <div className="relative w-full h-full rounded-[30px] overflow-hidden bg-black flex flex-col justify-between">
                 {clip?.style.layout === "blur_fill" ? (
                   <>
@@ -665,10 +667,11 @@ export default function Editor() {
               </div>
             </div>
           </div>
+            <div className={isTallStage ? "contents" : "w-[300px] shrink-0 min-h-0 flex flex-col gap-space-sm overflow-y-auto"}>
 
           {/* scrubber + transport */}
           <div className="shrink-0 bg-surface-container-lowest p-space-sm rounded-xl shadow-sm flex flex-col gap-space-xs">
-            <div className="flex items-center justify-between px-space-xs font-label-sm text-label-sm">
+            <div className="flex flex-wrap gap-y-1 items-center justify-between px-space-xs font-label-sm text-label-sm">
               <div className="flex items-center gap-space-sm">
                 <span className="text-on-surface-variant">Selection:</span>
                 <span className="font-bold text-primary-container">{fmtTC(clip?.start || 0)}</span>
@@ -707,7 +710,7 @@ export default function Editor() {
               onTrimEnd={(t) => clip && queueTrim(clip.start, Math.round(t * 10) / 10)}
             />
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex flex-wrap gap-y-1 items-center justify-between pt-1">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -758,7 +761,7 @@ export default function Editor() {
           </div>
 
           {/* export bar */}
-          <div className="shrink-0 bg-surface-container-lowest p-space-sm rounded-xl shadow-sm flex items-center justify-between gap-space-md">
+          <div className="shrink-0 bg-surface-container-lowest p-space-sm rounded-xl shadow-sm flex flex-wrap gap-y-2 items-center justify-between gap-space-md">
             <div className="flex items-center gap-space-sm">
               <span className="font-label-sm text-label-sm text-on-surface-variant uppercase font-medium">Export Preset:</span>
               <div className="relative">
@@ -799,6 +802,8 @@ export default function Editor() {
                   <span>{exporting ? "Rendering…" : "Export 9:16 MP4"}</span>
                 </button>
               )}
+            </div>
+          </div>
             </div>
           </div>
         </main>
