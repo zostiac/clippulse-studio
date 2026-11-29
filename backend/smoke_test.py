@@ -754,4 +754,125 @@ with tempfile.TemporaryDirectory() as fmt_td:
             assert "scheduled premiere" in str(exc), exc
     print("youtube format-blocker diagnosis OK")
 
+# --- HTML entity cleanup: LLM/subtitle text must never show &gt; garbage ------
+from models import PlatformMeta, Project, TranscriptSegment, WordTiming, _unescape_text  # noqa: E402
+
+assert _unescape_text("&amp;gt;x &GT; &#39;a&#39;") == ">x > 'a'"
+assert _unescape_text("plain text") == "plain text"
+_word = WordTiming(word="&gt;&gt;GO", start=0.0, end=0.4)
+assert _word.word == ">>GO", _word.word
+_seg = TranscriptSegment(start=0.0, end=1.0, text="A &amp;GT; B", words=[_word])
+assert _seg.text == "A > B", _seg.text
+assert _seg.words[0].word == ">>GO"
+_ent_clip = Clip(
+    project_id="proj_x",
+    title="x &GT; y",
+    start=0.0,
+    end=5.0,
+    style=ClipStyle(hook_banner_text="&gt;&gt;GO"),
+    platform_meta=PlatformMeta(instagram_caption="&quot;hi&#39;", tiktok_hashtags=["&amp;gt;tag"]),
+)
+assert _ent_clip.title == "x > y"
+assert _ent_clip.style.hook_banner_text == ">>GO"
+assert _ent_clip.platform_meta.instagram_caption == "\"hi'"
+assert _ent_clip.platform_meta.tiktok_hashtags == [">tag"]
+_ent_proj = Project(title="&amp;gt;proj", source_type="demo")
+assert _ent_proj.title == ">proj"
+# already-stored projects with entity-laden JSON are cleaned on load
+_old_json = _ent_proj.model_dump_json().replace(">proj", "&gt;proj")
+assert Project.model_validate_json(_old_json).title == ">proj"
+print("html entity cleanup OK")
+
+# --- split zoom + blur-fill geometry + motion tracking, real FFmpeg render ----
+if _ff and _ffprobe:
+    with tempfile.TemporaryDirectory() as zoom_td:
+        zoom_src = Path(zoom_td) / "twotone.mp4"
+        subprocess.run(
+            [
+                _ff, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=red:s=1280x720:d=2:r=24",
+                "-f", "lavfi", "-i", "color=c=blue:s=1280x720:d=2:r=24",
+                "-filter_complex", "[0:v][1:v]hstack=inputs=2,format=yuv420p[v]",
+                "-map", "[v]", "-t", "2", str(zoom_src),
+            ],
+            check=True,
+        )
+
+        def _zpixel(path, x, y, t=0.5):
+            raw = subprocess.run(
+                [_ff, "-hide_banner", "-loglevel", "error", "-i", str(path),
+                 "-ss", f"{t}", "-vf", f"format=rgb24,crop=1:1:{x}:{y}", "-frames:v", "1",
+                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                check=True, capture_output=True,
+            ).stdout
+            return raw[0], raw[1], raw[2]
+
+        def _zclip(layout, cid="clip_4567ef01", **style_kw):
+            return Clip(
+                id=cid,
+                project_id="proj_0123abcd",
+                title="zoom parity",
+                start=0.0,
+                end=2.0,
+                style=ClipStyle(layout=layout, **style_kw),
+            )
+
+        # split zoom: at anchor x=0.6 the cover window (zoom 1) still straddles
+        # the red|blue seam (left of pane red); at zoom 0.5 the window sits fully
+        # in the blue half — same anchor, different magnification.
+        wide = export_clip_mp4(_zclip("split_screen", split_top_x=0.6, split_bottom_x=0.6), zoom_src, 2560, 720, [])
+        tight = export_clip_mp4(
+            _zclip("split_screen", cid="clip_89ab12cd", split_top_x=0.6, split_bottom_x=0.6, split_top_zoom=0.5, split_bottom_zoom=0.5),
+            zoom_src, 2560, 720, [],
+        )
+        r, _g, b = _zpixel(wide, 200, 300)
+        assert r > 150 and b < 110, f"zoom-1 window should still reach the red half, got {(r, _g, b)}"
+        r, _g, b = _zpixel(tight, 200, 300)
+        assert b > 150 and r < 110, f"zoom-0.5 window should be fully in the blue half, got {(r, _g, b)}"
+        r, _g, b = _zpixel(tight, 200, 1600)
+        assert b > 150 and r < 110, f"bottom pane zoom should mirror the top, got {(r, _g, b)}"
+        wide.unlink(missing_ok=True)
+        tight.unlink(missing_ok=True)
+        for _ass in ("proj_0123abcd_clip_4567ef01.ass", "proj_0123abcd_clip_89ab12cd.ass"):
+            (EXPORTS_DIR / _ass).unlink(missing_ok=True)
+        print("split crop zoom parity OK")
+
+        # blur_fill landscape: centered full-width strip with blurred bands above
+        # and below (user requirement: video centered, blur top and bottom).
+        blur = export_clip_mp4(_zclip("blur_fill"), zoom_src, 2560, 720, [])
+        r, _g, b = _zpixel(blur, 270, 960)
+        assert r > 150 and b < 110, f"strip left should be raw red, got {(r, _g, b)}"
+        r, _g, b = _zpixel(blur, 810, 960)
+        assert b > 150 and r < 110, f"strip right should be raw blue, got {(r, _g, b)}"
+        r, _g, b = _zpixel(blur, 540, 150)
+        assert not (r > 150 or b > 150) and abs(r - b) < 100, f"top band should be blurred mix, got {(r, _g, b)}"
+        r, _g, b = _zpixel(blur, 540, 1770)
+        assert not (r > 150 or b > 150) and abs(r - b) < 100, f"bottom band should be blurred mix, got {(r, _g, b)}"
+        blur.unlink(missing_ok=True)
+        (EXPORTS_DIR / "proj_0123abcd_clip_4567ef01.ass").unlink(missing_ok=True)
+        print("blur_fill centered strip + blurred bands OK")
+
+        # motion tracking fallback: no faces anywhere, but a white block sweeps
+        # left to right — keyframes must follow it.
+        from exporter import _detect_face_keyframes  # noqa: E402
+
+        import cv2 as _cv2  # noqa: E402
+        import numpy as _np  # noqa: E402
+
+        motion_src = Path(zoom_td) / "motion.avi"
+        writer = _cv2.VideoWriter(str(motion_src), _cv2.VideoWriter_fourcc(*"MJPG"), 12.0, (640, 360))
+        assert writer.isOpened(), "cv2.VideoWriter failed to open"
+        for frame_i in range(36):  # 3s @ 12fps, block sweeps left to right
+            frame = _np.zeros((360, 640, 3), dtype="uint8")
+            box_x = 40 + frame_i * 14
+            frame[140:220, box_x : box_x + 80] = 255
+            writer.write(frame)
+        writer.release()
+        mfs = _detect_face_keyframes(motion_src, 0.0, 3.0, 640, 320)
+        assert len(mfs) >= 2, f"motion fallback should produce keyframes, got {mfs}"
+        assert mfs[-1][1] > mfs[0][1] + 40, f"tracking should follow the block rightward, got {mfs[:3]}...{mfs[-1]}"
+        print("motion tracking fallback OK")
+else:
+    print("ffmpeg/ffprobe not found — skipped zoom/blur-fill/motion render checks")
+
 print("ALL SMOKE TESTS PASSED")

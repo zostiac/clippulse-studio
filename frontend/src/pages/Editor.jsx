@@ -39,7 +39,7 @@ function useMediaQuery(query) {
 // canvas buffer follows its on-screen size so the crop math is exact at any
 // phone scale, and the draw loop self-heals so a single bad frame can never
 // freeze the pane.
-function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, className = "w-full h-1/2 pointer-events-none" }) {
+function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, zoom = 1, className = "w-full h-1/2 pointer-events-none" }) {
   const canvasRef = useRef(null);
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -65,7 +65,8 @@ function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, className = "w-full 
         if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
           const ctx = c.getContext("2d");
           if (ctx) {
-            const scale = Math.max(c.width / v.videoWidth, c.height / v.videoHeight);
+            const zoomFactor = Math.max(0.4, Math.min(1, zoom || 1));
+            const scale = Math.max(c.width / v.videoWidth, c.height / v.videoHeight) / zoomFactor;
             const sw = c.width / scale;
             const sh = c.height / scale;
             const sx = (v.videoWidth - sw) * Math.max(0, Math.min(1, cropX));
@@ -84,8 +85,153 @@ function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, className = "w-full 
       alive = false;
       cancelAnimationFrame(raf);
     };
-  }, [videoRef, cropX, cropY]);
+  }, [videoRef, cropX, cropY, zoom]);
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
+}
+
+function SplitCropWidget({ videoRef, videoAR, values, onDraft, onCommit, faceLocked }) {
+  // Source-frame map with two draggable, resizable crop windows — the direct
+  // "crop the picture" interaction replacing the old anchor sliders.
+  const mapRef = useRef(null);
+  const canvasRef = useRef(null);
+  const ar = videoAR || 16 / 9;
+  const paneAR = 1080 / 960;
+  const baseWF = ar >= paneAR ? paneAR / ar : 1;
+  const baseHF = ar >= paneAR ? 1 : ar / paneAR;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    let raf = 0;
+    let alive = true;
+    const draw = () => {
+      if (!alive) return;
+      try {
+        const v = videoRef.current;
+        const c = canvasRef.current;
+        if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+          const rect = c.getBoundingClientRect();
+          const dpr = Math.min(2, window.devicePixelRatio || 1);
+          const w = Math.max(2, Math.round(rect.width * dpr));
+          const h = Math.max(2, Math.round(rect.height * dpr));
+          if (c.width !== w || c.height !== h) {
+            c.width = w;
+            c.height = h;
+          }
+          const ctx = c.getContext("2d");
+          if (ctx) {
+            const scale = Math.min(c.width / v.videoWidth, c.height / v.videoHeight);
+            const dw = v.videoWidth * scale;
+            const dh = v.videoHeight * scale;
+            ctx.fillStyle = "#0f172a";
+            ctx.fillRect(0, 0, c.width, c.height);
+            ctx.drawImage(v, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+          }
+        }
+      } catch {
+        // Never let one failed frame kill the loop.
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [videoRef]);
+
+  const rectFor = (ax, ay, zoom) => {
+    const wF = Math.min(1, baseWF * Math.max(0.4, Math.min(1, zoom || 1)));
+    const hF = Math.min(1, baseHF * Math.max(0.4, Math.min(1, zoom || 1)));
+    return { left: ax * (1 - wF) * 100, top: ay * (1 - hF) * 100, wF, hF };
+  };
+
+  const trackDrag = (downEvent, makeMove) => {
+    if (faceLocked) return;
+    downEvent.preventDefault();
+    downEvent.stopPropagation();
+    const moveFn = makeMove(downEvent);
+    let last = null;
+    const onMove = (ev) => {
+      last = moveFn(ev);
+      if (last) onDraft(last);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (last) onCommit(last);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const rectDrag = (which, downEvent) => {
+    const keyX = which === "top" ? "split_top_x" : "split_bottom_x";
+    const keyY = which === "top" ? "split_top_y" : "split_bottom_y";
+    const zoom = which === "top" ? values.topZoom : values.botZoom;
+    const baseX = which === "top" ? values.topX : values.botX;
+    const baseY = which === "top" ? values.topY : values.botY;
+    const wF = Math.min(1, baseWF * (zoom || 1));
+    const hF = Math.min(1, baseHF * (zoom || 1));
+    trackDrag(downEvent, (startEv) => {
+      const map = mapRef.current.getBoundingClientRect();
+      const sx = startEv.clientX;
+      const sy = startEv.clientY;
+      return (ev) => {
+        const ax = Math.max(0, Math.min(1, baseX + (ev.clientX - sx) / map.width / Math.max(0.05, 1 - wF)));
+        const ay = Math.max(0, Math.min(1, baseY + (ev.clientY - sy) / map.height / Math.max(0.05, 1 - hF)));
+        return { [keyX]: ax, [keyY]: ay };
+      };
+    });
+  };
+
+  const resizeDrag = (which, downEvent) => {
+    const keyZ = which === "top" ? "split_top_zoom" : "split_bottom_zoom";
+    const baseZoom = which === "top" ? values.topZoom : values.botZoom;
+    trackDrag(downEvent, (startEv) => {
+      const map = mapRef.current.getBoundingClientRect();
+      const sx = startEv.clientX;
+      return (ev) => {
+        const dw = ((ev.clientX - sx) / map.width) * 2;
+        const zoomNow = Math.max(0.4, Math.min(1, (baseZoom || 1) + dw / Math.max(0.1, baseWF)));
+        return { [keyZ]: zoomNow };
+      };
+    });
+  };
+
+  const panes = [
+    { which: "top", ax: values.topX, ay: values.topY, zoom: values.topZoom, label: "TOP", ring: "border-[#7C5CFF]", tint: "bg-[#7C5CFF]/25" },
+    { which: "bottom", ax: values.botX, ay: values.botY, zoom: values.botZoom, label: "BOTTOM", ring: "border-[#F59E0B]", tint: "bg-[#F59E0B]/25" },
+  ];
+
+  return (
+    <div
+      ref={mapRef}
+      className="relative rounded-lg overflow-hidden bg-inverse-surface select-none touch-none"
+      style={{ aspectRatio: String(ar) }}
+    >
+      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />
+      {panes.map((p) => {
+        const r = rectFor(p.ax, p.ay, p.zoom);
+        return (
+          <div
+            key={p.which}
+            className={`absolute rounded border-2 ${p.ring} ${p.tint} ${faceLocked ? "cursor-default opacity-70" : "cursor-move"}`}
+            style={{ left: `${r.left}%`, top: `${r.top}%`, width: `${r.wF * 100}%`, height: `${r.hF * 100}%` }}
+            onPointerDown={(e) => rectDrag(p.which, e)}
+          >
+            <span className="absolute top-0.5 left-0.5 px-1 rounded bg-black/60 text-white font-label-sm text-[8px] font-bold tracking-wider">
+              {p.label}
+            </span>
+            <span
+              className={`absolute -right-1 -bottom-1 w-2.5 h-2.5 rounded-sm bg-surface-container-lowest border-2 ${p.ring} ${faceLocked ? "" : "cursor-nwse-resize"}`}
+              onPointerDown={(e) => resizeDrag(p.which, e)}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 const RESOLUTIONS = [
@@ -127,6 +273,16 @@ export default function Editor() {
   const isXl = useMediaQuery("(min-width: 1280px)");
   const [faceTracking, setFaceTracking] = useState(false);
   const isTallStage = useMediaQuery("(min-height: 950px)");
+  const [videoAR, setVideoAR] = useState(16 / 9);
+  useEffect(() => {
+    setSplitDraft(null);
+  }, [clip?.id]);
+  const [splitDraft, setSplitDraft] = useState(null);
+  const onVideoMeta = (e) => {
+    const v = e.currentTarget;
+    if (v.videoWidth > 0 && v.videoHeight > 0) setVideoAR(v.videoWidth / v.videoHeight);
+  };
+  const draftSplit = (patch) => setSplitDraft((d) => ({ ...(d || {}), ...patch }));
 
   // Sync playhead when the selected clip changes
   useEffect(() => {
@@ -219,9 +375,9 @@ export default function Editor() {
           { silent: true }
         );
         if (kfs.length) {
-          toast(`Auto AI tracked ${kfs.length} keyframes — the preview and export now follow the speaker.`, "success");
+          toast(`Auto Track captured ${kfs.length} keyframes — the preview and export now follow the subject.`, "success");
         } else {
-          toast("No face movement detected in this clip — the crop stays centered. Use Manual to pan.", "info");
+          toast("No faces or motion found in this clip — the crop stays centered. Use Manual to pan.", "info");
         }
       } catch {
         toast("Face tracking failed — switch to Manual to pan the crop.", "error");
@@ -266,6 +422,58 @@ export default function Editor() {
   };
 
   const words = useMemo(() => collectClipWords(project, clip), [project, clip]);
+
+  // Blur-fill: the centered video strip's height fraction -> overlay zones in
+  // the blurred top/bottom bands (hook above, captions below).
+  const blurLayout = clip?.style.layout === "blur_fill";
+  const blurZonePct = useMemo(() => {
+    if (!blurLayout) return 0;
+    const ar = videoAR || 16 / 9;
+    const strip = ar >= 310 / 550 ? 310 / (550 * ar) : 1;
+    return ((1 - strip) / 2) * 100;
+  }, [blurLayout, videoAR]);
+  const useBlurZones = blurLayout && blurZonePct >= 7;
+
+  const faceX = clip?.style.reframe_mode === "face_follow" ? (faceAnchorAt(currentTime) ?? null) : null;
+  const splitVals = {
+    topX: faceX ?? splitDraft?.split_top_x ?? clip?.style.split_top_x ?? 0.5,
+    topY: splitDraft?.split_top_y ?? clip?.style.split_top_y ?? 0.25,
+    botX: faceX ?? splitDraft?.split_bottom_x ?? clip?.style.split_bottom_x ?? 0.5,
+    botY: splitDraft?.split_bottom_y ?? clip?.style.split_bottom_y ?? 0.75,
+    topZoom: splitDraft?.split_top_zoom ?? clip?.style.split_top_zoom ?? 1,
+    botZoom: splitDraft?.split_bottom_zoom ?? clip?.style.split_bottom_zoom ?? 1,
+  };
+  const commitSplit = (patch) => {
+    setSplitDraft(null);
+    if (clip && patch && Object.keys(patch).length) patchStyle(patch);
+  };
+  const startPaneDrag = (which) => (e) => {
+    if (!clip || clip.style.reframe_mode === "face_follow") return;
+    e.preventDefault();
+    const keyX = which === "top" ? "split_top_x" : "split_bottom_x";
+    const keyY = which === "top" ? "split_top_y" : "split_bottom_y";
+    const baseX = which === "top" ? splitVals.topX : splitVals.botX;
+    const baseY = which === "top" ? splitVals.topY : splitVals.botY;
+    const zoom = which === "top" ? splitVals.topZoom : splitVals.botZoom;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let last = null;
+    const move = (ev) => {
+      // Dragging the picture slides the crop window the other way.
+      const ax = Math.max(0, Math.min(1, baseX - ((ev.clientX - sx) / Math.max(1, rect.width)) * zoom));
+      const ay = Math.max(0, Math.min(1, baseY - ((ev.clientY - sy) / Math.max(1, rect.height)) * zoom));
+      last = { [keyX]: ax, [keyY]: ay };
+      draftSplit(last);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      if (last) commitSplit(last);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
 
   if (!project) {
     return (
@@ -564,26 +772,45 @@ export default function Editor() {
                       muted={muted}
                       playsInline
                       preload="metadata"
+                      onLoadedMetadata={onVideoMeta}
                     />
                   </>
                 ) : clip?.style.layout === "split_screen" ? (
                   <div className="absolute inset-0 flex flex-col">
-                    <video
-                      ref={videoRef}
-                      className="w-full h-1/2 object-cover"
-                      src={project.video_url}
-                      muted={muted}
-                      playsInline
-                      preload="metadata"
-                      style={{
-                        objectPosition: `${(clip?.style.split_top_x ?? 0.5) * 100}% ${(clip?.style.split_top_y ?? 0.25) * 100}%`,
-                      }}
-                    />
-                    <SplitMirror
-                      videoRef={videoRef}
-                      cropX={clip?.style.split_bottom_x ?? 0.5}
-                      cropY={clip?.style.split_bottom_y ?? 0.75}
-                    />
+                    <div
+                      className={`relative w-full h-1/2 overflow-hidden touch-none select-none ${clip?.style.reframe_mode === "face_follow" ? "" : "cursor-grab active:cursor-grabbing"}`}
+                      onPointerDown={startPaneDrag("top")}
+                      title="Drag to move the top crop"
+                    >
+                      <video
+                        ref={videoRef}
+                        className="w-full h-full object-cover select-none"
+                        src={project.video_url}
+                        muted={muted}
+                        playsInline
+                        preload="metadata"
+                        draggable={false}
+                        onLoadedMetadata={onVideoMeta}
+                        style={{
+                          objectPosition: `${splitVals.topX * 100}% ${splitVals.topY * 100}%`,
+                          transform: `scale(${1 / Math.max(0.4, splitVals.topZoom)})`,
+                          transformOrigin: `${splitVals.topX * 100}% ${splitVals.topY * 100}%`,
+                        }}
+                      />
+                    </div>
+                    <div
+                      className={`relative w-full h-1/2 overflow-hidden touch-none select-none ${clip?.style.reframe_mode === "face_follow" ? "" : "cursor-grab active:cursor-grabbing"}`}
+                      onPointerDown={startPaneDrag("bottom")}
+                      title="Drag to move the bottom crop"
+                    >
+                      <SplitMirror
+                        videoRef={videoRef}
+                        cropX={splitVals.botX}
+                        cropY={splitVals.botY}
+                        zoom={splitVals.botZoom}
+                        className="w-full h-full pointer-events-none"
+                      />
+                    </div>
                     <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[3px] bg-[#0A0B0F] pointer-events-none" />
                   </div>
                 ) : (
@@ -594,6 +821,7 @@ export default function Editor() {
                     muted={muted}
                     playsInline
                     preload="metadata"
+                    onLoadedMetadata={onVideoMeta}
                     style={{
                       objectPosition:
                         clip?.style.reframe_mode === "face_follow"
@@ -616,7 +844,10 @@ export default function Editor() {
 
                 {/* hook banner */}
                 {clip?.style.show_hook_banner && clip?.style.hook_banner_text ? (
-                  <div className="relative z-10 mx-3 mt-8 p-2.5 bg-surface-container-lowest/95 backdrop-blur-md rounded-xl shadow-lg border border-white/40 flex flex-col gap-0.5">
+                  <div
+                    className={`z-10 p-2.5 bg-surface-container-lowest/95 backdrop-blur-md rounded-xl shadow-lg border border-white/40 flex flex-col gap-0.5 ${useBlurZones ? "absolute left-3 right-3" : "relative mx-3 mt-8"}`}
+                    style={useBlurZones ? { top: `${blurZonePct * 0.3}%` } : undefined}
+                  >
                     <div className="flex items-center justify-between">
                       <span className="px-1.5 py-0.5 rounded bg-primary-container text-on-primary-container font-label-sm text-[9px] font-bold tracking-widest uppercase">
                         VIRAL HOOK (0:00 - 0:03)
@@ -644,7 +875,12 @@ export default function Editor() {
 
                 {/* captions */}
                 {words.length > 0 ? (
-                  <CaptionTrack project={project} clip={clip} currentTime={currentTime} style={clip?.style} words={words} />
+                  <div
+                    className={useBlurZones ? "absolute left-1 right-1 z-10" : "contents"}
+                    style={useBlurZones ? { bottom: `${blurZonePct * 0.3}%` } : undefined}
+                  >
+                    <CaptionTrack project={project} clip={clip} currentTime={currentTime} style={clip?.style} words={words} />
+                  </div>
                 ) : (
                   <div className="relative z-10 mx-3 mb-10 flex justify-center">
                     <span className="px-2.5 py-1 rounded bg-black/60 font-label-sm text-label-sm text-white/80">
@@ -896,14 +1132,14 @@ export default function Editor() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => patchStyle({ split_top_x: 0.5, split_top_y: 0.25, split_bottom_x: 0.5, split_bottom_y: 0.75 })}
+                      onClick={() => patchStyle({ split_top_x: 0.5, split_top_y: 0.25, split_bottom_x: 0.5, split_bottom_y: 0.75, split_top_zoom: 1, split_bottom_zoom: 1 })}
                       className="text-primary-container font-label-sm text-label-sm font-semibold hover:underline"
                     >
                       Reset
                     </button>
                   </div>
                   <p className="text-on-surface-variant font-body-sm text-body-sm">
-                    Place each pane&apos;s crop window over the source — e.g. the person on one pane, gameplay on the other.
+                    Drag each crop frame over the source — e.g. the person on one pane, gameplay on the other. Pull a corner to zoom in.
                   </p>
                   <div className="flex items-center gap-1.5">
                     {[
@@ -963,14 +1199,14 @@ export default function Editor() {
                             : "text-on-surface-variant font-medium"
                         }`}
                       >
-                        {mode === "manual" ? "Manual" : faceTracking ? "Tracking…" : "Auto AI"}
+                        {mode === "manual" ? "Manual" : faceTracking ? "Tracking…" : "Auto Track"}
                       </button>
                     ))}
                   </div>
                 </div>
                 <p className="text-on-surface-variant font-body-sm text-[11px]">
                   {clip.style.reframe_mode === "face_follow"
-                    ? "Auto AI follows the detected face — preview and export share the same tracking."
+                    ? "On-device tracking (OpenCV — no cloud AI): follows faces and motion. Preview and export share the same keyframes."
                     : "Drag to reframe the 9:16 crop across the source."}
                 </p>
                 <div className="flex flex-col gap-1 pt-1">

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -38,12 +39,48 @@ for d in (PROJECTS_DIR, DEMOS_DIR, EXPORTS_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 
+def _unescape_text(value: object) -> object:
+    """Collapse HTML entities that LLMs and subtitle files leak into copy.
+
+    Gemini/Groq and SRT/VTT sources regularly emit ``&gt;``/``&amp;GT;``/``&#39;``
+    where a plain character belongs — and some responses double-escape, so unescape
+    until stable. Applied to every user-facing text field at model validation, which
+    also cleans already-stored projects on load.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    text = value
+    for _ in range(3):
+        unescaped = html.unescape(text)
+        if unescaped == text:
+            break
+        text = unescaped
+    return text
+
+
+def _clean_text_field(*names: str):
+    def _clean(cls, value):
+        return _unescape_text(value)
+
+    return field_validator(*names, mode="before")(classmethod(_clean))
+
+
+def _clean_list_field(*names: str):
+    def _clean_list(cls, value):
+        if isinstance(value, list):
+            return [_unescape_text(item) for item in value]
+        return value
+
+    return field_validator(*names, mode="before")(classmethod(_clean_list))
+
+
 class TranscriptionError(RuntimeError):
     """A transcription provider was attempted and produced no usable transcript."""
 
 
 class WordTiming(BaseModel):
     word: str = Field(min_length=1, max_length=200)
+    _clean_word = _clean_text_field("word")
     start: float = Field(ge=0)
     end: float = Field(ge=0)
 
@@ -60,6 +97,7 @@ class TranscriptSegment(BaseModel):
     end: float = Field(ge=0)
     text: str = Field(max_length=20_000)
     words: List[WordTiming] = Field(default_factory=list)
+    _clean_text = _clean_text_field("text")
 
     @model_validator(mode="after")
     def _valid_interval(self):
@@ -77,6 +115,9 @@ class ClipStyle(BaseModel):
     split_top_y: float = Field(default=0.25, ge=0.0, le=1.0)
     split_bottom_x: float = Field(default=0.5, ge=0.0, le=1.0)
     split_bottom_y: float = Field(default=0.75, ge=0.0, le=1.0)
+    # Crop-window zoom per pane: 1.0 = full cover window (legacy), smaller = zoom in.
+    split_top_zoom: float = Field(default=1.0, ge=0.4, le=1.0)
+    split_bottom_zoom: float = Field(default=1.0, ge=0.4, le=1.0)
     caption_style: Literal["hormozi", "beast", "minimal", "neon", "off"] = "hormozi"
     caption_position: Literal["top", "middle", "bottom"] = "bottom"
     font_size: int = Field(default=58, ge=24, le=100)
@@ -95,6 +136,7 @@ class ClipStyle(BaseModel):
     reframe_keyframes: List[List[float]] = Field(default_factory=list)
     show_hook_banner: bool = True
     hook_banner_text: str = ""
+    _clean_style_text = _clean_text_field("hook_banner_text")
     # Vertical exports never drop below the 1080x1920 floor.
     resolution: Literal["1080x1920", "1440x2560"] = "1080x1920"
 
@@ -113,6 +155,10 @@ class PlatformMeta(BaseModel):
     instagram_hashtags: List[str] = Field(default_factory=list)
     tiktok_caption: str = ""
     tiktok_hashtags: List[str] = Field(default_factory=list)
+    _clean_captions = _clean_text_field(
+        "youtube_title", "youtube_description", "instagram_caption", "tiktok_caption"
+    )
+    _clean_tags = _clean_list_field("youtube_tags", "instagram_hashtags", "tiktok_hashtags")
 
 
 class SubScores(BaseModel):
@@ -126,6 +172,7 @@ class Clip(BaseModel):
     id: str = Field(default_factory=lambda: f"clip_{uuid.uuid4().hex[:8]}")
     project_id: str
     title: str = Field(min_length=1, max_length=300)
+    _clean_title = _clean_text_field("title")
     start: float = Field(ge=0)
     end: float = Field(ge=0)
     viral_score: int = Field(default=85, ge=0, le=100)
@@ -150,6 +197,7 @@ class Clip(BaseModel):
 class Project(BaseModel):
     id: str = Field(default_factory=lambda: f"proj_{uuid.uuid4().hex[:8]}")
     title: str
+    _clean_title = _clean_text_field("title")
     source_type: Literal["youtube", "upload", "demo"]
     source_url: Optional[str] = None
     channel_name: Optional[str] = None
