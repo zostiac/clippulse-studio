@@ -862,13 +862,13 @@ if _ff and _ffprobe:
         motion_src = Path(zoom_td) / "motion.avi"
         writer = _cv2.VideoWriter(str(motion_src), _cv2.VideoWriter_fourcc(*"MJPG"), 12.0, (640, 360))
         assert writer.isOpened(), "cv2.VideoWriter failed to open"
-        for frame_i in range(36):  # 3s @ 12fps, block sweeps left to right
+        for frame_i in range(72):  # 6s @ 12fps, block sweeps left to right
             frame = _np.zeros((360, 640, 3), dtype="uint8")
-            box_x = 40 + frame_i * 14
+            box_x = 40 + frame_i * 7
             frame[140:220, box_x : box_x + 80] = 255
             writer.write(frame)
         writer.release()
-        mfs = _detect_face_keyframes(motion_src, 0.0, 3.0, 640, 320)
+        mfs = _detect_face_keyframes(motion_src, 0.0, 6.0, 640, 320)
         assert len(mfs) >= 2, f"motion fallback should produce keyframes, got {mfs}"
         assert mfs[-1][1] > mfs[0][1] + 40, f"tracking should follow the block rightward, got {mfs[:3]}...{mfs[-1]}"
         print("motion tracking fallback OK")
@@ -930,5 +930,30 @@ with tempfile.TemporaryDirectory() as tr_td:
     assert _tr_proj.clips[1].style.reframe_keyframes == [], "blur_fill is skipped"
     assert _tr_proj.clips[2].style.reframe_keyframes == [[0.0, 0.5]], "existing keyframes kept"
 print("auto subject tracking toggle OK")
+
+# --- HTTP middleware: gzip for text, ranged media streams untouched ----------
+from starlette.middleware.gzip import GZipMiddleware as _GZipMiddleware  # noqa: E402
+from starlette.testclient import TestClient as _TestClient  # noqa: E402
+
+from main import _StripMediaEncoding  # noqa: E402
+
+
+async def _big_app(scope, receive, send):
+    body = b"x" * 5000
+    await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+    await send({"type": "http.response.body", "body": body})
+
+
+_mw = _StripMediaEncoding(_GZipMiddleware(_big_app))
+_client = _TestClient(_mw)
+_resp = _client.get("/assets/app.js", headers={"Accept-Encoding": "gzip"})
+assert _resp.headers.get("content-encoding") == "gzip", _resp.headers
+assert _resp.text == "x" * 5000, "gzipped body must round-trip"
+_resp = _client.get("/media/video.mp4", headers={"Accept-Encoding": "gzip"})
+assert _resp.headers.get("content-encoding") is None, "media streams must never be gzipped"
+assert _resp.text == "x" * 5000
+_resp = _client.get("/assets/app.js", headers={"Accept-Encoding": "identity"})
+assert _resp.headers.get("content-encoding") is None
+print("gzip + media-stream guard OK")
 
 print("ALL SMOKE TESTS PASSED")

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -67,6 +68,27 @@ from models import (
 )
 
 app = FastAPI(title="ClipPulse Studio API", version="1.2.0")
+
+
+class _StripMediaEncoding:
+    """Remove Accept-Encoding on /media requests so GZipMiddleware passes them through.
+
+    Compressing ranged video/audio responses would corrupt byte ranges and seeking.
+    Added after GZipMiddleware so it runs outermost and shields the streams.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path", "").startswith("/media"):
+            headers = [(k, v) for k, v in scope.get("headers", []) if k != b"accept-encoding"]
+            scope = dict(scope, headers=headers)
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
+app.add_middleware(_StripMediaEncoding)
 logger = logging.getLogger("clippulse")
 API_TOKEN = os.getenv("CLIPPULSE_API_TOKEN", "").strip()
 ALLOWED_ORIGINS = [
@@ -1427,11 +1449,20 @@ def serve_export_media(filename: str, request: Request, download: int = 0):
 # Frontend Static Bundle Serving (when built)
 # ---------------------------------------------------------------------------
 
+class _ImmutableStaticFiles(StaticFiles):
+    """Vite hashes /assets filenames, so they can be cached forever."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
 if FRONTEND_DIST.exists():
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        app.mount("/assets", _ImmutableStaticFiles(directory=str(assets_dir)), name="assets")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
@@ -1440,11 +1471,14 @@ if FRONTEND_DIST.exists():
             raise HTTPException(status_code=404, detail="API endpoint not found")
         dist_root = FRONTEND_DIST.resolve()
         candidate = (FRONTEND_DIST / full_path).resolve()
+        # The HTML shell and unhashed files must always revalidate, or users get
+        # a stale app after updating (index.html points at hashed bundles).
+        cache_headers = {"Cache-Control": "no-cache"}
         if (
             full_path
             and candidate.is_relative_to(dist_root)
             and candidate.exists()
             and candidate.is_file()
         ):
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+            return FileResponse(candidate, headers=cache_headers)
+        return FileResponse(FRONTEND_DIST / "index.html", headers=cache_headers)

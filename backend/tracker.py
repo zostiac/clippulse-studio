@@ -21,7 +21,7 @@ from models import AppSettings, Project
 
 GEMINI_VISION_MODEL = "gemini-2.5-flash"
 GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
-SAMPLE_COUNT = 10
+SAMPLE_COUNT = 8
 MAX_FRAME_W = 384
 
 _TRACK_PROMPT = (

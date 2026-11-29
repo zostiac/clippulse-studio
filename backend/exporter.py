@@ -247,10 +247,10 @@ def _detect_face_keyframes(
         if duration <= 0 or src_w <= crop_w:
             return []
         sample_times = [0.0]
-        current = 1.25
+        current = 2.0
         while current < duration:
             sample_times.append(current)
-            current += 1.25
+            current += 2.0
         if duration > 0.25:
             sample_times.append(duration)
 
@@ -284,8 +284,19 @@ def _detect_face_keyframes(
                 motion_center = None
                 small = cv2.resize(gray_raw, (80, 45))
                 if previous_small is not None:
+                    import numpy as np
+
                     diff = cv2.absdiff(small, previous_small)
                     _thr, mask = cv2.threshold(diff, 30, 255, cv2.THRESH_BINARY)
+                    # Keep only changed pixels that still look like a subject in
+                    # the current frame: plain frame-differencing would center
+                    # BETWEEN an object's old and new positions.
+                    median_val = float(np.median(small))
+                    object_mask = cv2.threshold(
+                        cv2.absdiff(small, np.full_like(small, int(median_val))),
+                        40, 255, cv2.THRESH_BINARY,
+                    )[1]
+                    mask = cv2.bitwise_and(mask, object_mask)
                     moments = cv2.moments(mask, binaryImage=True)
                     # binaryImage=True makes m00 the count of changed pixels
                     if moments["m00"] > 40:
