@@ -1156,29 +1156,14 @@ export default function Editor() {
                       </button>
                     ))}
                   </div>
-                  {[
-                    { key: "split_top_x", label: "Top Pane — Horizontal", value: clip.style.split_top_x },
-                    { key: "split_top_y", label: "Top Pane — Vertical", value: clip.style.split_top_y },
-                    { key: "split_bottom_x", label: "Bottom Pane — Horizontal", value: clip.style.split_bottom_x },
-                    { key: "split_bottom_y", label: "Bottom Pane — Vertical", value: clip.style.split_bottom_y },
-                  ].map((row) => (
-                    <div key={row.key} className="flex flex-col gap-0.5">
-                      <div className="flex justify-between font-label-sm text-label-sm text-on-surface-variant">
-                        <span className="font-medium">{row.label}</span>
-                        <span className="font-semibold text-on-surface">{Math.round((row.value ?? 0.5) * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.01"
-                        value={row.value ?? 0.5}
-                        onChange={(e) => patchStyle({ [row.key]: Number(e.target.value) })}
-                        className="w-full h-1.5 bg-surface-container-highest rounded-lg appearance-none cursor-pointer accent-primary-container"
-                        aria-label={row.label}
-                      />
-                    </div>
-                  ))}
+                  <SplitCropWidget
+                    videoRef={videoRef}
+                    videoAR={videoAR}
+                    values={splitVals}
+                    onDraft={draftSplit}
+                    onCommit={commitSplit}
+                    faceLocked={clip.style.reframe_mode === "face_follow"}
+                  />
                 </div>
               )}
 
