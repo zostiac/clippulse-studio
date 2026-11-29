@@ -736,4 +736,22 @@ with tempfile.TemporaryDirectory() as fmt_td:
             raise SystemExit("should not be a bot-check error")
     print("youtube unrecoverable format error surfaces clearly OK")
 
+    class _ProbeRevealYoutubeDL(_FormatFailYoutubeDL):
+        def extract_info(self, _url, download=True):
+            if download:
+                raise RuntimeError("ERROR: [youtube] EJXJEpcMH9M: Requested format is not available.")
+            return {"is_upcoming": True, "formats": [], "age_limit": 0}
+
+    _ProbeRevealYoutubeDL.instances = 0
+    with patch.object(_ingest.yt_dlp, "YoutubeDL", _ProbeRevealYoutubeDL), \
+         patch.object(_ingest, "fetch_youtube_oembed", return_value={}), \
+         patch.object(_ingest, "YouTubeTranscriptApi", _UnavailableTranscriptApi):
+        try:
+            _ingest.ingest_youtube("https://youtu.be/EJXJEpcMH9M", fmt_test_dir)
+            raise SystemExit("should have raised")
+        except RuntimeError as exc:
+            assert "Diagnosed cause" in str(exc), exc
+            assert "scheduled premiere" in str(exc), exc
+    print("youtube format-blocker diagnosis OK")
+
 print("ALL SMOKE TESTS PASSED")
