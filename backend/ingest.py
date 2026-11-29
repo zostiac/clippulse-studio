@@ -369,6 +369,39 @@ def ingest_youtube(url: str, project_dir: Path) -> Tuple[Path, dict, List[Transc
     if COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 10:
         ydl_opts["cookiefile"] = str(COOKIES_FILE)
 
+    def _describe_format_blockers() -> str:
+        """Best-effort diagnosis when YouTube reports no downloadable formats."""
+        try:
+            probe_opts = {
+                k: v
+                for k, v in ydl_opts.items()
+                if k not in {"outtmpl", "max_filesize", "retries", "fragment_retries"}
+            }
+            probe_opts["skip_download"] = True
+            with yt_dlp.YoutubeDL(probe_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception:
+            return ""
+        if not isinstance(info, dict):
+            return ""
+        bits = []
+        if info.get("is_upcoming"):
+            bits.append("this is a scheduled premiere that has not started yet — retry after it goes public")
+        elif info.get("is_live"):
+            bits.append("the video is streaming live right now — retry after the stream ends")
+        if (info.get("age_limit") or 0) >= 18:
+            bits.append("the video is age-restricted, so YouTube hides its formats — load cookies.txt in Settings")
+        availability = str(info.get("availability") or "")
+        if availability in {"private", "premium_only", "subscriber_only", "needs_auth"}:
+            bits.append(
+                f"the video is {availability.replace('_', '-')} — sign-in cookies or a direct MP4 upload is required"
+            )
+        if not info.get("formats"):
+            bits.append(
+                "YouTube returned an empty format list, which an outdated yt-dlp usually causes — run \"pip install -U yt-dlp\""
+            )
+        return "; ".join(bits)
+
     def _run_download(opts: dict) -> dict:
         with yt_dlp.YoutubeDL(opts) as ydl:
             return ydl.extract_info(url, download=True)
@@ -393,11 +426,13 @@ def ingest_youtube(url: str, project_dir: Path) -> Tuple[Path, dict, List[Transc
                 meta=oembed,
             )
         if "format is not available" in msg.lower():
+            detail = _describe_format_blockers()
             raise RuntimeError(
                 "YouTube download failed: no downloadable format was found — the video "
                 "may be age-restricted, members-only, a live stream, or region-locked. "
                 "Add your YouTube cookies.txt in Settings (age-restricted videos require it), "
                 "run \"pip install -U yt-dlp\" to refresh the extractor, or upload the MP4 directly."
+                + (f" Diagnosed cause: {detail}." if detail else "")
             )
         raise RuntimeError(f"YouTube download failed: {msg}")
 
