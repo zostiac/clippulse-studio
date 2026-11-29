@@ -46,6 +46,9 @@ function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, zoom = 1, className 
     if (!canvas) return undefined;
     let raf = 0;
     let alive = true;
+    let lastPaint = 0;
+    let paintedTime = -1;
+    let sizeDirty = true;
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -56,26 +59,40 @@ function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, zoom = 1, className 
         canvas.height = h;
       }
     };
-    const draw = () => {
+    // Repaint only when something can actually look different: playback (capped
+    // at ~30fps), a seek while paused, or a container resize. Idle canvases cost
+    // nothing, which keeps the editor smooth even with several mirrors running.
+    const observer = new ResizeObserver(() => {
+      sizeDirty = true;
+    });
+    observer.observe(canvas);
+    const draw = (now) => {
       if (!alive) return;
-      try {
-        resize();
-        const v = videoRef.current;
-        const c = canvasRef.current;
-        if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
-          const ctx = c.getContext("2d");
-          if (ctx) {
-            const zoomFactor = Math.max(0.4, Math.min(1, zoom || 1));
-            const scale = Math.max(c.width / v.videoWidth, c.height / v.videoHeight) / zoomFactor;
-            const sw = c.width / scale;
-            const sh = c.height / scale;
-            const sx = (v.videoWidth - sw) * Math.max(0, Math.min(1, cropX));
-            const sy = (v.videoHeight - sh) * Math.max(0, Math.min(1, cropY));
-            ctx.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      const v = videoRef.current;
+      const moving = v && !v.paused && !v.ended;
+      const timeChanged = v ? v.currentTime !== paintedTime : true;
+      if (sizeDirty || timeChanged || (moving && now - lastPaint >= 32)) {
+        try {
+          resize();
+          const c = canvasRef.current;
+          if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              const zoomFactor = Math.max(0.4, Math.min(1, zoom || 1));
+              const scale = Math.max(c.width / v.videoWidth, c.height / v.videoHeight) / zoomFactor;
+              const sw = c.width / scale;
+              const sh = c.height / scale;
+              const sx = (v.videoWidth - sw) * Math.max(0, Math.min(1, cropX));
+              const sy = (v.videoHeight - sh) * Math.max(0, Math.min(1, cropY));
+              ctx.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+              paintedTime = v.currentTime;
+            }
           }
+          lastPaint = now;
+          sizeDirty = false;
+        } catch {
+          // Never let one failed frame kill the loop.
         }
-      } catch {
-        // Never let one failed frame kill the loop.
       }
       raf = requestAnimationFrame(draw);
     };
@@ -84,6 +101,7 @@ function SplitMirror({ videoRef, cropX = 0.5, cropY = 0.75, zoom = 1, className 
     return () => {
       alive = false;
       cancelAnimationFrame(raf);
+      observer.disconnect();
     };
   }, [videoRef, cropX, cropY, zoom]);
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
@@ -104,32 +122,48 @@ function SplitCropWidget({ videoRef, videoAR, values, onDraft, onCommit, faceLoc
     if (!canvas) return undefined;
     let raf = 0;
     let alive = true;
-    const draw = () => {
+    let lastPaint = 0;
+    let paintedTime = -1;
+    let sizeDirty = true;
+    // The crop map only needs to track the video at a glance — cap at ~20fps
+    // while playing and repaint on seek/resize, so idle maps cost nothing.
+    const observer = new ResizeObserver(() => {
+      sizeDirty = true;
+    });
+    observer.observe(canvas);
+    const draw = (now) => {
       if (!alive) return;
-      try {
-        const v = videoRef.current;
-        const c = canvasRef.current;
-        if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
-          const rect = c.getBoundingClientRect();
-          const dpr = Math.min(2, window.devicePixelRatio || 1);
-          const w = Math.max(2, Math.round(rect.width * dpr));
-          const h = Math.max(2, Math.round(rect.height * dpr));
-          if (c.width !== w || c.height !== h) {
-            c.width = w;
-            c.height = h;
+      const v = videoRef.current;
+      const moving = v && !v.paused && !v.ended;
+      const timeChanged = v ? v.currentTime !== paintedTime : true;
+      if (sizeDirty || timeChanged || (moving && now - lastPaint >= 50)) {
+        try {
+          const c = canvasRef.current;
+          if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            const rect = c.getBoundingClientRect();
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            const w = Math.max(2, Math.round(rect.width * dpr));
+            const h = Math.max(2, Math.round(rect.height * dpr));
+            if (c.width !== w || c.height !== h) {
+              c.width = w;
+              c.height = h;
+            }
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              const scale = Math.min(c.width / v.videoWidth, c.height / v.videoHeight);
+              const dw = v.videoWidth * scale;
+              const dh = v.videoHeight * scale;
+              ctx.fillStyle = "#0f172a";
+              ctx.fillRect(0, 0, c.width, c.height);
+              ctx.drawImage(v, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+              paintedTime = v.currentTime;
+            }
           }
-          const ctx = c.getContext("2d");
-          if (ctx) {
-            const scale = Math.min(c.width / v.videoWidth, c.height / v.videoHeight);
-            const dw = v.videoWidth * scale;
-            const dh = v.videoHeight * scale;
-            ctx.fillStyle = "#0f172a";
-            ctx.fillRect(0, 0, c.width, c.height);
-            ctx.drawImage(v, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
-          }
+          lastPaint = now;
+          sizeDirty = false;
+        } catch {
+          // Never let one failed frame kill the loop.
         }
-      } catch {
-        // Never let one failed frame kill the loop.
       }
       raf = requestAnimationFrame(draw);
     };
@@ -137,6 +171,7 @@ function SplitCropWidget({ videoRef, videoAR, values, onDraft, onCommit, faceLoc
     return () => {
       alive = false;
       cancelAnimationFrame(raf);
+      observer.disconnect();
     };
   }, [videoRef]);
 
