@@ -134,6 +134,8 @@ class ClipStyle(BaseModel):
     # anchor 0..1]. Shared by the live preview and the export so the framing
     # matches on both.
     reframe_keyframes: List[List[float]] = Field(default_factory=list)
+    # Which tracker produced the keyframes: "gemini_vision" | "groq_vision" | "local_opencv" | "".
+    reframe_engine: str = ""
     show_hook_banner: bool = True
     hook_banner_text: str = ""
     _clean_style_text = _clean_text_field("hook_banner_text")
@@ -240,6 +242,9 @@ class AppSettings(BaseModel):
     whisper_model: Literal["tiny", "base", "small", "medium"] = "small"
     # 0 = Auto: the analyzer scales the clip count with the video length.
     max_clips: int = Field(default=0, ge=0, le=15)
+    # Automatically track subjects per clip after analysis (AI vision when keys
+    # are configured, on-device OpenCV otherwise).
+    auto_subject_tracking: bool = True
     # Legacy alias support
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"

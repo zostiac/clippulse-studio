@@ -875,4 +875,60 @@ if _ff and _ffprobe:
 else:
     print("ffmpeg/ffprobe not found — skipped zoom/blur-fill/motion render checks")
 
+# --- AI subject tracking: vision providers, fallbacks, auto-track toggle ------
+from unittest.mock import patch as _patch  # noqa: E402
+
+import tracker as _tracker  # noqa: E402
+
+_vals = _tracker._parse_x_values('```json\n{"x": [0.2, 0.4, "0.6", 0.8]}\n```', 4)
+assert _vals == [0.2, 0.4, 0.6, 0.8], _vals
+assert _tracker._parse_x_values("no numbers here", 3) is None
+assert _tracker._parse_x_values('{"x": [0.1, 0.2]}', 5) is None  # too few
+
+_tframes = [(0.0, b""), (1.0, b""), (2.0, b"")]
+_kfs = _tracker._to_keyframes(_tframes, [0.2, 0.5, 0.8], 1000, 400)
+assert [round(x) for _t, x in _kfs] == [150, 300, 450], _kfs  # centers 200/500/800 minus crop/2, neighbor-smoothed
+
+_gem_settings = AppSettings(gemini_api_key="AIzaG", groq_api_key="gskQ")
+with _patch.object(_tracker, "_sample_frames", return_value=_tframes), \
+     _patch.object(_tracker, "_gemini_track", return_value=[0.25, 0.5, 0.75]) as _gm:
+    _kfs, _eng = _tracker.subject_keyframes(Path("x.mp4"), 0.0, 2.0, 1000, 400, _gem_settings)
+assert _eng == "gemini_vision" and _gm.called and len(_kfs) == 3
+with _patch.object(_tracker, "_sample_frames", return_value=_tframes), \
+     _patch.object(_tracker, "_gemini_track", side_effect=RuntimeError("quota")), \
+     _patch.object(_tracker, "_groq_track", return_value=[0.2, 0.4, 0.6]) as _gq:
+    _kfs, _eng = _tracker.subject_keyframes(Path("x.mp4"), 0.0, 2.0, 1000, 400, _gem_settings)
+assert _eng == "groq_vision" and _gq.called
+with _patch.object(_tracker, "_sample_frames", return_value=_tframes), \
+     _patch("exporter._detect_face_keyframes", return_value=[(0.0, 10.0), (2.0, 20.0)]):
+    _kfs, _eng = _tracker.subject_keyframes(Path("x.mp4"), 0.0, 2.0, 1000, 400, AppSettings())
+assert _eng == "local_opencv" and len(_kfs) == 2
+print("AI subject tracking providers + fallbacks OK")
+
+with tempfile.TemporaryDirectory() as tr_td:
+    _tr_video = Path(tr_td) / "clip.mp4"
+    _tr_video.write_bytes(b"stub")
+    _tr_proj = Project(
+        title="track", source_type="demo", video_path=str(_tr_video),
+        width=1000, height=1000, duration=10.0,
+        clips=[
+            Clip(project_id="proj_0123abcd", title="smart", start=0.0, end=5.0, style=ClipStyle(layout="center_crop")),
+            Clip(project_id="proj_0123abcd", title="blur", start=5.0, end=10.0, style=ClipStyle(layout="blur_fill")),
+            Clip(project_id="proj_0123abcd", title="done", start=0.0, end=5.0,
+                 style=ClipStyle(layout="split_screen", reframe_keyframes=[[0.0, 0.5]])),
+        ],
+    )
+    _tr_proj.clips[0].project_id = _tr_proj.clips[0].project_id  # ids only used for storage
+    _tracker.auto_track_clips(_tr_proj, AppSettings(auto_subject_tracking=False))
+    assert _tr_proj.clips[0].style.reframe_keyframes == [], "toggle off must not track"
+    with _patch.object(_tracker, "subject_keyframes", return_value=([(0.0, 100.0), (2.0, 200.0)], "gemini_vision")) as _st:
+        _tracker.auto_track_clips(_tr_proj, AppSettings(auto_subject_tracking=True))
+    assert _st.call_count == 1, "only untracked, non-blur clips are tracked"
+    smart = _tr_proj.clips[0].style
+    assert smart.reframe_mode == "face_follow" and smart.reframe_engine == "gemini_vision"
+    assert smart.reframe_keyframes == [[0.0, 0.2283], [2.0, 0.4566]], smart.reframe_keyframes
+    assert _tr_proj.clips[1].style.reframe_keyframes == [], "blur_fill is skipped"
+    assert _tr_proj.clips[2].style.reframe_keyframes == [[0.0, 0.5]], "existing keyframes kept"
+print("auto subject tracking toggle OK")
+
 print("ALL SMOKE TESTS PASSED")

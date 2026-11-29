@@ -277,6 +277,12 @@ def _run_analysis(project: Project, settings: AppSettings) -> Project:
         raise
     project.transcript = transcript
     project.clips = clips
+    try:
+        from tracker import auto_track_clips
+
+        auto_track_clips(project, settings)
+    except Exception:
+        pass  # tracking is a bonus — never fail analysis over it
     project.ai_engine_used = engine_used
     project.analysis_warnings = analysis_warnings
     project.status = "ready"
@@ -1109,13 +1115,16 @@ def api_update_clip(project_id: str, clip_id: str, payload: UpdateClipRequest):
 
 @app.post("/api/projects/{project_id}/clips/{clip_id}/face-track")
 def api_face_track_clip(project_id: str, clip_id: str):
-    """Detect face positions across the clip and cache them on the clip style.
+    """Track the clip's main subject and cache keyframes on the clip style.
 
-    The cached keyframes drive both the live preview pan and the export crop,
-    so Auto AI reframing looks identical before and after rendering.
+    Uses the configured AI vision models (Gemini/Groq) first and the on-device
+    OpenCV tracker as fallback. The cached keyframes drive both the live
+    preview pan and the export crop, so Auto Track reframing looks identical
+    before and after rendering.
     """
-    from exporter import _detect_face_keyframes
+    from tracker import subject_keyframes
 
+    settings = load_settings()
     with _store_lock:
         proj = load_project(project_id)
         if not proj:
@@ -1143,11 +1152,12 @@ def api_face_track_clip(project_id: str, clip_id: str):
             target.style.reframe_keyframes = []
             save_project(proj)
             return target.model_dump()
-        keyframes = _detect_face_keyframes(video_path, target.start, target.end, src_w, crop_w)
+        keyframes, engine = subject_keyframes(video_path, target.start, target.end, src_w, crop_w, settings)
         max_x = max(1, src_w - crop_w)
         target.style.reframe_keyframes = [
             [round(float(t), 3), round(max(0.0, min(1.0, x / max_x)), 4)] for t, x in keyframes
         ]
+        target.style.reframe_engine = engine if keyframes else ""
         save_project(proj)
         return target.model_dump()
 
