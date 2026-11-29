@@ -225,7 +225,7 @@ def _detect_face_keyframes(
     src_w: int,
     crop_w: int,
 ) -> List[tuple[float, float]]:
-    """Sample frontal faces locally and return (clip-relative time, crop-x) keyframes."""
+    """Sample faces and motion locally and return (clip-relative time, crop-x) keyframes."""
     try:
         import cv2
     except ImportError:
@@ -256,6 +256,7 @@ def _detect_face_keyframes(
 
         keyframes: List[tuple[float, float]] = []
         previous_center = None
+        previous_small = None
         for relative_time in sample_times:
             capture.set(cv2.CAP_PROP_POS_MSEC, (clip_start + relative_time) * 1000.0)
             ok, frame = capture.read()
@@ -266,6 +267,7 @@ def _detect_face_keyframes(
             if factor < 1.0:
                 frame = cv2.resize(frame, (max(1, int(frame_w * factor)), max(1, int(frame_h * factor))))
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            gray_raw = gray
             gray = cv2.equalizeHist(gray)
             faces = ()
             for detector in cascades:
@@ -275,11 +277,27 @@ def _detect_face_keyframes(
                 if len(faces) > 0:
                     break
             if len(faces) == 0:
-                if previous_center is not None:
-                    # Hold the last known position through detection dropouts.
-                    crop_x = max(0.0, min(float(src_w - crop_w), previous_center - crop_w / 2.0))
+                # No face this frame: follow the strongest motion region (frame
+                # differencing centroid) so tracking keeps working on gameplay,
+                # reactions and anything without a detectable frontal face;
+                # otherwise hold the last known position through dropouts.
+                motion_center = None
+                small = cv2.resize(gray_raw, (80, 45))
+                if previous_small is not None:
+                    diff = cv2.absdiff(small, previous_small)
+                    _thr, mask = cv2.threshold(diff, 30, 255, cv2.THRESH_BINARY)
+                    moments = cv2.moments(mask, binaryImage=True)
+                    # binaryImage=True makes m00 the count of changed pixels
+                    if moments["m00"] > 40:
+                        motion_center = (moments["m10"] / moments["m00"]) / 80.0 * float(frame_w)
+                previous_small = small
+                target = motion_center if motion_center is not None else previous_center
+                if target is not None:
+                    previous_center = target
+                    crop_x = max(0.0, min(float(src_w - crop_w), target - crop_w / 2.0))
                     keyframes.append((relative_time, crop_x))
                 continue
+            previous_small = cv2.resize(gray_raw, (80, 45))
             def score(box):
                 x, _y, width, _height = box
                 center = (x + width / 2.0) / factor
@@ -363,17 +381,19 @@ def export_clip_mp4(
         target_ratio = out_w / max(1, half_h)
         src_ratio = src_w / max(1, src_h)
 
-        def _pane_filter(in_label: str, out_label: str, ax: float, ay: float) -> str:
+        def _pane_filter(in_label: str, out_label: str, ax: float, ay: float, zoom: float = 1.0) -> str:
             # Cover-window crop anchored at (ax, ay) — matches the object-cover
-            # crop placement the editor preview shows for each pane.
+            # crop placement the editor preview shows for each pane. `zoom` < 1
+            # shrinks the window around the anchor (zoom in), 1.0 = full cover.
             if src_ratio >= target_ratio:
                 crop_h = src_h - (src_h % 2)
                 crop_w = int(round(crop_h * target_ratio))
             else:
                 crop_w = src_w - (src_w % 2)
                 crop_h = int(round(crop_w / target_ratio))
-            crop_w = max(2, min(crop_w, src_w - (src_w % 2)))
-            crop_h = max(2, min(crop_h, src_h - (src_h % 2)))
+            zoom = max(0.4, min(1.0, float(zoom)))
+            crop_w = max(2, min(int(round(crop_w * zoom)), src_w - (src_w % 2)))
+            crop_h = max(2, min(int(round(crop_h * zoom)), src_h - (src_h % 2)))
             crop_x = int(round(max(0.0, min(1.0, ax)) * (src_w - crop_w)))
             crop_y = int(round(max(0.0, min(1.0, ay)) * (src_h - crop_h)))
             return (
@@ -382,8 +402,8 @@ def export_clip_mp4(
                 f"crop={out_w}:{half_h}[{out_label}]"
             )
 
-        top_f = _pane_filter("top_in", "top", clip.style.split_top_x, clip.style.split_top_y)
-        bot_f = _pane_filter("bot_in", "bot", clip.style.split_bottom_x, clip.style.split_bottom_y)
+        top_f = _pane_filter("top_in", "top", clip.style.split_top_x, clip.style.split_top_y, clip.style.split_top_zoom)
+        bot_f = _pane_filter("bot_in", "bot", clip.style.split_bottom_x, clip.style.split_bottom_y, clip.style.split_bottom_zoom)
         filter_graph = (
             f"[0:v]split=2[top_in][bot_in];"
             f"{top_f};{bot_f};"
