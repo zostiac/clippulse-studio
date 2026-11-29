@@ -339,7 +339,18 @@ def ingest_youtube(url: str, project_dir: Path) -> Tuple[Path, dict, List[Transc
     out_template = str(project_dir / "source.%(ext)s")
 
     ydl_opts: dict = {
-        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
+        # Prefer a <=1080p mp4 rendition, but keep widening fallbacks: some
+        # videos only expose webm/AV1, vertical-only, or higher-than-1080
+        # formats, and a too-strict chain fails with "Requested format is not
+        # available".
+        "format": (
+            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]"
+            "/bestvideo[height<=1080]+bestaudio"
+            "/best[height<=1080][ext=mp4]"
+            "/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
+            "/bestvideo+bestaudio"
+            "/best[ext=mp4]/best"
+        ),
         "merge_output_format": "mp4",
         "outtmpl": out_template,
         "writesubtitles": False,
@@ -358,15 +369,35 @@ def ingest_youtube(url: str, project_dir: Path) -> Tuple[Path, dict, List[Transc
     if COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 10:
         ydl_opts["cookiefile"] = str(COOKIES_FILE)
 
+    def _run_download(opts: dict) -> dict:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=True)
+
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+        try:
+            info = _run_download(ydl_opts)
+        except Exception as exc:
+            if "format is not available" not in str(exc).lower():
+                raise
+            # Last resort: drop the format constraint entirely and take
+            # whatever yt-dlp can download; the media pipeline normalizes
+            # containers and resolution later.
+            fallback_opts = dict(ydl_opts)
+            fallback_opts.pop("format", None)
+            info = _run_download(fallback_opts)
     except Exception as exc:
         msg = str(exc)
         if "Sign in to confirm" in msg or "bot" in msg.lower() or "cookies" in msg.lower():
             raise YouTubeBlockedError(
                 "YouTube blocked automated download from this server IP (bot check). Upload your YouTube cookies.txt in Settings, upload an MP4 directly, or launch a Demo Studio Project to test clipping & export immediately.",
                 meta=oembed,
+            )
+        if "format is not available" in msg.lower():
+            raise RuntimeError(
+                "YouTube download failed: no downloadable format was found — the video "
+                "may be age-restricted, members-only, a live stream, or region-locked. "
+                "Add your YouTube cookies.txt in Settings (age-restricted videos require it), "
+                "run \"pip install -U yt-dlp\" to refresh the extractor, or upload the MP4 directly."
             )
         raise RuntimeError(f"YouTube download failed: {msg}")
 

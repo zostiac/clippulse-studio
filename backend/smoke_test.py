@@ -683,4 +683,57 @@ with tempfile.TemporaryDirectory() as mig_td:
         _models.SETTINGS_FILE = _orig_settings_file
 print("settings v2 hybrid migration OK")
 
+# --- YouTube format fallback: strict chain fails -> retry unconstrained ------
+class _FormatFailYoutubeDL:
+    instances = 0
+
+    def __init__(self, options):
+        self.options = options
+        type(self).instances += 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def extract_info(self, _url, download=True):
+        if self.options.get("skip_download"):
+            raise RuntimeError("HTTP Error 429: Too Many Requests")  # captions pass
+        if "format" in self.options:
+            raise RuntimeError("ERROR: [youtube] EJXJEpcMH9M: Requested format is not available. Use --list-formats for a list of available formats")
+        (fmt_test_dir / "source.mp4").write_bytes(b"video payload")
+        return {"title": "format fallback", "uploader": "Test channel"}
+
+
+class _AlwaysFormatFailYoutubeDL(_FormatFailYoutubeDL):
+    def extract_info(self, _url, download=True):
+        raise RuntimeError("ERROR: [youtube] EJXJEpcMH9M: Requested format is not available.")
+
+
+with tempfile.TemporaryDirectory() as fmt_td:
+    fmt_test_dir = Path(fmt_td)
+    _FormatFailYoutubeDL.instances = 0
+    with patch.object(_ingest.yt_dlp, "YoutubeDL", _FormatFailYoutubeDL), \
+         patch.object(_ingest, "fetch_youtube_oembed", return_value={}), \
+         patch.object(_ingest, "YouTubeTranscriptApi", _UnavailableTranscriptApi):
+        fmt_video, fmt_meta, _fmt_tr = _ingest.ingest_youtube("https://youtu.be/EJXJEpcMH9M", fmt_test_dir)
+        assert fmt_video.name == "source.mp4" and fmt_video.read_bytes() == b"video payload"
+        assert fmt_meta["title"] == "format fallback"
+    print("youtube format fallback retry OK")
+
+    _AlwaysFormatFailYoutubeDL.instances = 0
+    with patch.object(_ingest.yt_dlp, "YoutubeDL", _AlwaysFormatFailYoutubeDL), \
+         patch.object(_ingest, "fetch_youtube_oembed", return_value={}), \
+         patch.object(_ingest, "YouTubeTranscriptApi", _UnavailableTranscriptApi):
+        try:
+            _ingest.ingest_youtube("https://youtu.be/EJXJEpcMH9M", fmt_test_dir)
+            raise SystemExit("should have raised")
+        except RuntimeError as exc:
+            assert "no downloadable format" in str(exc), exc
+            assert "cookies.txt" in str(exc)  # actionable hint for age-restricted videos
+        except _ingest.YouTubeBlockedError:
+            raise SystemExit("should not be a bot-check error")
+    print("youtube unrecoverable format error surfaces clearly OK")
+
 print("ALL SMOKE TESTS PASSED")
